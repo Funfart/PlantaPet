@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Idle Plant NFT</title>
+<style>
+body{margin:0;font-family:Arial,sans-serif;background:#0b1e0f;color:#cfe8c0;display:flex;justify-content:center;align-items:center;min-height:100vh;}
+#plant-container{display:flex;flex-direction:column;align-items:center;}
+#plant-svg{max-width:90%;height:auto;}
+#artifacts{display:flex;gap:10px;margin-top:10px;}
+.artifact{font-size:1.5rem;opacity:.8;display:flex;flex-direction:column;align-items:center;transition:transform .3s,opacity .3s;}
+.artifact.active{transform:scale(1.2);opacity:1;}
+.artifact .durability{font-size:.6rem;color:#a0e0a0;}
+#actions{margin-top:15px;display:flex;gap:10px;}
+#actions button{padding:5px 10px;font-size:1rem;border-radius:6px;border:none;cursor:pointer;}
+#timers{display:flex;gap:15px;margin-top:10px;font-size:.9rem;opacity:.7;}
+#mutations{margin-top:10px;font-size:.9rem;opacity:.8;}
+.grow-transition{transition:transform 2s ease-in-out,opacity 1s ease-in-out;}
+#loading{font-size:1.2rem;opacity:.6;}
+.hidden{display:none;}
+#message{margin-top:10px;font-size:.9rem;color:#a0e0a0;}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="loading">Loading Plant...</div>
+  <div id="plant-container" class="hidden">
+    <svg id="plant-svg" width="300" height="400">
+      <g id="seed-layer"></g>
+      <g id="sprout-layer"></g>
+      <g id="mature-layer"></g>
+      <g id="bloom-layer"></g>
+      <g id="fruit-layer"></g>
+    </svg>
+    <div id="artifacts">
+      <div class="artifact" id="water-artifact">💧<span class="durability">100%</span></div>
+      <div class="artifact" id="sun-artifact">☀️<span class="durability">100%</span></div>
+      <div class="artifact" id="soil-artifact">🌱<span class="durability">100%</span></div>
+      <div class="artifact" id="mutagen-artifact">🧬<span class="durability">0%</span></div>
+      <div class="artifact" id="bees-artifact">🐝<span class="durability">0%</span></div>
+    </div>
+    <div id="actions">
+      <button id="pollinate-btn" disabled>Pollinate 🐝</button>
+      <button id="harvest-btn" disabled>Harvest 🍃</button>
+    </div>
+    <div id="timers">
+      <span id="bloom-timer"></span>
+      <span id="seasonal-timer"></span>
+    </div>
+    <div id="mutations">Mutations: <span id="mutation-icons">None</span></div>
+    <div id="message"></div>
+  </div>
+  <noscript>
+    <img src="ipfs://CID_SEED_SVG" alt="Static Plant"/>
+  </noscript>
+</div>
+
+<script>
+// =================== ASSETS ===================
+const ASSETS={
+  seed:"ipfs://CID_SEED_SVG",
+  sprout:"ipfs://CID_SPROUT_SVG",
+  mature:"ipfs://CID_MATURE_SVG",
+  bloom:"ipfs://CID_BLOOM_SVG",
+  fruit:"ipfs://CID_FRUIT_SVG"
+};
+async function loadSVG(targetId,cid){
+  try{const res=await fetch(cid);const t=await res.text();document.getElementById(targetId).innerHTML=t;}
+  catch(e){console.warn("Failed to load asset:",cid,e);}
+}
+
+// =================== SIMULATOR ===================
+class PlantSimulator{
+  constructor(){
+    this.state="seed";
+    this.growthStart=Date.now();
+    this.bloomStart=null;
+    this.fruitStart=null;
+    this.seasonalStart=null;
+    this.harvestAvailable=false;
+    this.pollinated=false;
+    this.genetics={growthSpeed:1,yield:1,resilience:1,mutationChance:0.1};
+    this.artifacts={water:1,sun:1,soil:1,mutagen:0,bees:0};
+    this.mutations=[];
+    this.maxMutations=3;
+  }
+  getProgress(){
+    const elapsed=(Date.now()-this.growthStart)/1000;
+    const multiplier=1+0.2*(this.artifacts.water+this.artifacts.sun+this.artifacts.soil);
+    return elapsed*this.genetics.growthSpeed*multiplier;
+  }
+  updateState(){
+    const p=this.getProgress();
+    if(p<10)this.state="seed";
+    else if(p<30)this.state="sprout";
+    else if(p<60)this.state="mature";
+    else if(p<90&&!this.pollinated){if(!this.bloomStart)this.bloomStart=Date.now();this.state="bloom";}
+    else if(this.pollinated){if(!this.fruitStart)this.fruitStart=Date.now();this.state="fruit";this.harvestAvailable=true;}
+    else{this.state="seasonal";if(!this.seasonalStart)this.seasonalStart=Date.now();}
+    Object.keys(this.artifacts).forEach(a=>{if(this.artifacts[a]>0){this.artifacts[a]-=0.0002;if(this.artifacts[a]<0)this.artifacts[a]=0;}});
+  }
+  pollinate(){if(this.state==="bloom"&&this.artifacts.bees>0){this.pollinated=true;this.fruitStart=Date.now();}}
+  harvest(){if(this.harvestAvailable){this.harvestAvailable=false;this.pollinated=false;this.seasonalStart=Date.now();
+    if(this.mutations.length<this.maxMutations&&Math.random()<this.genetics.mutationChance)this.mutations.push("🌟"); return true;} return false;}
+  getTimers(){
+    const bloom=this.bloomStart?Math.max(0,7*24*3600-(Date.now()-this.bloomStart)/1000):null;
+    const seasonal=this.seasonalStart?Math.max(0,28*24*3600-(Date.now()-this.seasonalStart)/1000):null;
+    return {bloom,seasonal};
+  }
+}
+const plant=new PlantSimulator();
+
+// =================== WALLET READ-ONLY ===================
+class Wallet{async connect(){return;} async getArtifacts(){return {water:1,sun:1,soil:1,mutagen:0,bees:1};}}
+const wallet=new Wallet();
+
+// =================== RENDER ===================
+const loadingEl=document.getElementById("loading");
+const containerEl=document.getElementById("plant-container");
+const bloomTimerEl=document.getElementById("bloom-timer");
+const seasonalTimerEl=document.getElementById("seasonal-timer");
+const harvestBtn=document.getElementById("harvest-btn");
+const pollinateBtn=document.getElementById("pollinate-btn");
+const mutationIconsEl=document.getElementById("mutation-icons");
+const messageEl=document.getElementById("message");
+
+async function init(){
+  loadingEl.textContent="Loading assets...";
+  await Promise.all([
+    loadSVG("seed-layer",ASSETS.seed),
+    loadSVG("sprout-layer",ASSETS.sprout),
+    loadSVG("mature-layer",ASSETS.mature),
+    loadSVG("bloom-layer",ASSETS.bloom),
+    loadSVG("fruit-layer",ASSETS.fruit)
+  ]);
+  loadingEl.classList.add("hidden");
+  containerEl.classList.remove("hidden");
+
+  const arts=await wallet.getArtifacts();
+  plant.artifacts=arts;
+
+  pollinateBtn.addEventListener("click",()=>{plant.pollinate(); messageEl.textContent="Pollinated!";});
+  harvestBtn.addEventListener("click",()=>{if(plant.harvest()){messageEl.textContent="Seeds harvested!"}});
+  requestAnimationFrame(updateLoop);
+}
+
+function updateLoop(){
+  plant.updateState();
+  renderPlant();
+  renderArtifacts();
+  renderTimers();
+  renderMutations();
+  requestAnimationFrame(updateLoop);
+}
+
+function renderPlant(){
+  ["seed","sprout","mature","bloom","fruit"].forEach(stage=>{
+    document.getElementById(stage+"-layer").style.opacity=stage===plant.state?1:0;
+  });
+  pollinateBtn.disabled=!(plant.state==="bloom"&&plant.artifacts.bees>0);
+  harvestBtn.disabled=!plant.harvestAvailable;
+}
+
+function renderArtifacts(){
+  Object.keys(plant.artifacts).forEach(k=>{
+    const el=document.getElementById(k+"-artifact");
+    const val=Math.floor(plant.artifacts[k]*100);
+    el.querySelector(".durability").textContent=val+"%";
+    el.classList.toggle("active",val>0);
+  });
+}
+
+function renderTimers(){
+  const t=plant.getTimers();
+  bloomTimerEl.textContent=t.bloom?`Bloom: ${Math.floor(t.bloom/3600)}h`:"";
+  seasonalTimerEl.textContent=t.seasonal?`Seasonal: ${Math.floor(t.seasonal/3600)}h`:"";
+}
+
+function renderMutations(){mutationIconsEl.textContent=plant.mutations.length?plant.mutations.join(" "):"None";}
+
+init();
+</script>
+</body>
+</html>
